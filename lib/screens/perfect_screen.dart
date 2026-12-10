@@ -20,18 +20,16 @@ class PerfectScreen extends StatelessWidget {
         final perfect = all.where((g) => g.perfect).toList()
           ..sort((a, b) => (b.perfectDay ?? '').compareTo(a.perfectDay ?? ''));
         final pending =
-            all
-                .where((g) => g.status == GameStatus.done && !g.perfect)
-                .toList()
+            all.where((g) => g.status == GameStatus.done && !g.perfect).toList()
               ..sort((a, b) => (b.finished ?? '').compareTo(a.finished ?? ''));
         final finished = perfect.length + pending.length;
         final year = DateTime.now().year;
         final thisYear = perfect
             .where((g) => g.perfectDay?.startsWith('$year') ?? false)
             .length;
-        void open(Game g) => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => GameDetailScreen(uid: g.uid)),
-        );
+        void open(Game g) => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => GameDetailScreen(uid: g.uid)));
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
@@ -90,7 +88,7 @@ class PerfectScreen extends StatelessWidget {
                     title: Text(g.title),
                     subtitle: Text(
                       [
-                        ?g.platform,
+                        ?g.platformLabel,
                         if (g.perfectDay != null) formatDay(g.perfectDay),
                         if (g.hoursPlayed != null) '${g.hoursPlayed} h',
                       ].join(' · '),
@@ -112,7 +110,7 @@ class PerfectScreen extends StatelessWidget {
                     title: Text(g.title),
                     subtitle: Text(
                       [
-                        ?g.platform,
+                        ?g.platformLabel,
                         if (g.finished != null)
                           'terminado ${formatDay(g.finished)}',
                       ].join(' · '),

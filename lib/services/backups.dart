@@ -31,10 +31,8 @@ class Backups {
       ..createSync(recursive: true);
   }
 
-  static String _stamp(DateTime d) => d
-      .toIso8601String()
-      .replaceAll(RegExp(r'[:.]'), '-')
-      .substring(0, 19);
+  static String _stamp(DateTime d) =>
+      d.toIso8601String().replaceAll(RegExp(r'[:.]'), '-').substring(0, 19);
 
   static const _prefixes = {
     'diario_': 'diario',
@@ -64,9 +62,8 @@ class Backups {
 
   /// "2026-12-04T10-33-19" o "2026-12-04".
   static DateTime? _parse(String s) {
-    final m = RegExp(
-      r'^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})-(\d{2})-(\d{2}))?',
-    ).firstMatch(s);
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})-(\d{2})-(\d{2}))?')
+        .firstMatch(s);
     if (m == null) return null;
     int g(int i) => int.parse(m.group(i) ?? '0');
     return DateTime(g(1), g(2), g(3), g(4), g(5), g(6));

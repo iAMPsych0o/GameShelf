@@ -121,6 +121,8 @@ class CoverCard extends StatelessWidget {
     required this.coverUrl,
     this.subtitle,
     this.onTap,
+    this.onLongPress,
+    this.selected = false,
     this.topLeft,
     this.topRight,
   });
@@ -129,6 +131,10 @@ class CoverCard extends StatelessWidget {
   final String? coverUrl;
   final String? subtitle;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  /// Resalta la tarjeta (al elegir varias).
+  final bool selected;
   final Widget? topLeft;
   final Widget? topRight;
 
@@ -138,8 +144,16 @@ class CoverCard extends StatelessWidget {
     return Card(
       clipBehavior: Clip.antiAlias,
       margin: EdgeInsets.zero,
+      color: selected ? theme.colorScheme.primaryContainer : null,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: selected
+            ? BorderSide(color: theme.colorScheme.primary, width: 3)
+            : BorderSide.none,
+      ),
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -214,6 +228,12 @@ class CoverThumb extends StatelessWidget {
     ),
   );
 }
+
+IconData formatIcon(GameFormat f) => switch (f) {
+  GameFormat.digital => Icons.cloud_outlined,
+  GameFormat.physical => Icons.album_outlined,
+  GameFormat.emulated => Icons.memory,
+};
 
 Color statusColor(GameStatus s, ColorScheme c) => switch (s) {
   GameStatus.playing => c.primary,
@@ -307,6 +327,79 @@ class EmptyHint extends StatelessWidget {
   }
 }
 
-void showSnack(BuildContext context, String text) => ScaffoldMessenger.of(
-  context,
-).showSnackBar(SnackBar(content: Text(text)));
+void showSnack(BuildContext context, String text) =>
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+/// Barra del modo selección (Catálogo y Mis juegos).
+class SelectionBar extends StatelessWidget {
+  const SelectionBar({
+    super.key,
+    required this.count,
+    required this.hint,
+    required this.onClose,
+    required this.onClear,
+    required this.onAll,
+  });
+
+  final int count;
+
+  /// Texto mientras no hay nada marcado.
+  final String hint;
+  final VoidCallback onClose;
+  final VoidCallback onClear;
+  final VoidCallback? onAll;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.secondaryContainer,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'Salir de la selección',
+            icon: const Icon(Icons.close),
+            onPressed: onClose,
+          ),
+          Expanded(
+            child: Text(switch (count) {
+              0 => hint,
+              1 => '1 seleccionado',
+              _ => '$count seleccionados',
+            }),
+          ),
+          if (count > 0)
+            IconButton(
+              tooltip: 'Desmarcar todos',
+              icon: const Icon(Icons.deselect),
+              onPressed: onClear,
+            ),
+          IconButton(
+            tooltip: 'Marcar todos los de este filtro',
+            icon: const Icon(Icons.select_all),
+            onPressed: onAll,
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Marca de una tarjeta en el modo selección.
+class SelectMark extends StatelessWidget {
+  const SelectMark(this.on, {super.key});
+  final bool on;
+
+  @override
+  Widget build(BuildContext context) => CircleAvatar(
+    radius: 13,
+    backgroundColor: on
+        ? Theme.of(context).colorScheme.primary
+        : Colors.black.withValues(alpha: 0.6),
+    child: Icon(
+      on ? Icons.check : Icons.circle_outlined,
+      size: 18,
+      color: Colors.white,
+    ),
+  );
+}

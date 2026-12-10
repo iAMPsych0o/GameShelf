@@ -10,7 +10,10 @@ import 'top_screen.dart';
 
 /// Pantalla principal: barra inferior en el teléfono, riel lateral en la PC.
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({super.key, this.notice});
+
+  /// Cuando recibe un texto, lo muestra como aviso.
+  final ValueNotifier<String?>? notice;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -20,6 +23,26 @@ typedef _Destination = ({IconData icon, IconData selected, String label});
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.notice?.addListener(_showNotice);
+  }
+
+  @override
+  void dispose() {
+    widget.notice?.removeListener(_showNotice);
+    super.dispose();
+  }
+
+  void _showNotice() {
+    final text = widget.notice?.value;
+    if (text == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text), duration: const Duration(seconds: 10)),
+    );
+  }
 
   static const List<_Destination> _destinations = [
     (

@@ -6,6 +6,7 @@ import '../theme.dart';
 import '../widgets/game_widgets.dart';
 import 'catalog_detail_screen.dart';
 import 'game_form.dart';
+import 'saga_screen.dart';
 
 /// Un juego de tu colección: estado, 100%, lugar en el top y notas.
 class GameDetailScreen extends StatelessWidget {
@@ -58,20 +59,24 @@ class GameDetailScreen extends StatelessWidget {
         }
         final theme = Theme.of(context);
         final inCatalog = g.rawgId != null && db.catalogGame(g.rawgId!) != null;
+        final saga = db.saga(g.sagaUid);
         final facts = <(IconData, String)>[
-          if (g.platform != null) (Icons.devices_other, g.platform!),
+          if (g.platformLabel case final p?) (Icons.devices_other, p),
+          if (g.format != null) (formatIcon(g.format!), g.format!.label),
           if (g.year != null || g.developer != null)
             (
               Icons.business_outlined,
               [?g.developer, if (g.year != null) '${g.year}'].join(' · '),
             ),
-          if (g.genres.isNotEmpty) (Icons.category_outlined, g.genres.join(', ')),
+          if (g.genres.isNotEmpty)
+            (Icons.category_outlined, g.genres.join(', ')),
           if (g.hoursPlayed != null || g.hoursToBeat != null)
             (
               Icons.timer_outlined,
               [
                 if (g.hoursPlayed != null) '${g.hoursPlayed} h jugadas',
-                if (g.hoursToBeat != null) '~${g.hoursToBeat} h para terminarlo',
+                if (g.hoursToBeat != null)
+                  '~${g.hoursToBeat} h para terminarlo',
               ].join(' · '),
             ),
           if (g.started != null)
@@ -170,6 +175,22 @@ class GameDetailScreen extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 16),
+                          if (saga != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: ActionChip(
+                                avatar: const Icon(
+                                  Icons.collections_bookmark,
+                                  size: 18,
+                                ),
+                                label: Text('Saga ${saga.name}'),
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => SagaScreen(uid: saga.uid),
+                                  ),
+                                ),
+                              ),
+                            ),
                           for (final (icon, text) in facts)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 8),
@@ -265,42 +286,84 @@ class _TopCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final db = AppScope.of(context).db;
-    final pos = game.topPosition;
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          if (pos == null) {
-            db.addToTop(game.uid);
-            showSnack(
-              context,
-              'Agregado al final de tu top. Acomódalo en la pestaña Top.',
-            );
-          } else {
-            db.removeFromTop(game.uid);
-          }
-        },
+    final theme = Theme.of(context);
+    if (game.status != GameStatus.done) {
+      return Card(
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
             children: [
-              pos == null
-                  ? const Icon(Icons.leaderboard_outlined, size: 32)
-                  : Text(
-                      '#${pos + 1}',
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(color: medalColor(pos)),
-                    ),
+              Icon(
+                Icons.leaderboard_outlined,
+                size: 32,
+                color: theme.colorScheme.outline,
+              ),
               const SizedBox(height: 4),
-              Text(
-                pos == null ? 'Agregar al top' : 'En tu top · quitar',
+              const Text(
+                'Top: solo juegos terminados',
                 textAlign: TextAlign.center,
               ),
             ],
           ),
         ),
+      );
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          children: [
+            _TopRow(game: game),
+            for (final p in game.platforms) _TopRow(game: game, platform: p),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+/// Lugar en el super top ([platform] null) o en el de una plataforma.
+class _TopRow extends StatelessWidget {
+  const _TopRow({required this.game, this.platform});
+
+  final Game game;
+  final String? platform;
+
+  @override
+  Widget build(BuildContext context) {
+    final db = AppScope.of(context).db;
+    final pos = platform == null
+        ? game.topPosition
+        : game.platformTops[platform];
+    final name = platform == null ? 'Super top' : 'Top $platform';
+    return ListTile(
+      dense: true,
+      leading: pos == null
+          ? Icon(
+              platform == null
+                  ? Icons.emoji_events_outlined
+                  : Icons.leaderboard_outlined,
+            )
+          : Text(
+              '#${pos + 1}',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                color: medalColor(pos),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+      title: Text(name),
+      subtitle: Text(pos == null ? 'Tocar para agregar' : 'Tocar para quitar'),
+      onTap: () {
+        if (pos == null) {
+          db.addToTop(game.uid, platform: platform);
+          showSnack(
+            context,
+            'Agregado al final de tu $name. Acomódalo en la pestaña Top.',
+          );
+        } else {
+          db.removeFromTop(game.uid, platform: platform);
+        }
+      },
     );
   }
 }

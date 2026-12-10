@@ -1,33 +1,29 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'dart:convert';
-
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import 'rawg.dart';
 
 /// Portadas descargadas en la carpeta de la app: una vez guardada, una
 /// portada se ve sin internet.
 class CoverCache {
-  CoverCache._(this._dir);
+  CoverCache(this._dir, {http.Client? client})
+    : _client = client ?? http.Client();
 
-  static CoverCache? _instance;
-  static CoverCache? get instance => _instance;
+  static CoverCache? instance;
 
   final Directory _dir;
-  final _client = http.Client();
+  final http.Client _client;
   final _pending = <String, Future<File?>>{};
 
-  static Future<void> start() async {
-    final base = await getApplicationSupportDirectory();
-    final dir = Directory(p.join(base.path, 'portadas'));
-    await dir.create(recursive: true);
-    _instance = CoverCache._(dir);
-  }
+  /// Usa las portadas de la carpeta de datos [directory].
+  static void start(String directory) => instance = CoverCache(
+    Directory(p.join(directory, 'portadas'))..createSync(recursive: true),
+  );
 
   File _file(String url) => File(
     p.join(_dir.path, '${sha1.convert(utf8.encode(thumbUrl(url)))}.jpg'),
@@ -43,9 +39,11 @@ class CoverCache {
   Future<File?> get(String url) {
     final f = cached(url);
     if (f != null) return Future.value(f);
-    return _pending[url] ??= _download(url).whenComplete(
-      () => _pending.remove(url),
-    );
+    // Con llaves a propósito: `remove` devuelve esta misma descarga, y si
+    // whenComplete la recibiera se quedaría esperándose a sí misma.
+    return _pending[url] ??= _download(url).whenComplete(() {
+      _pending.remove(url);
+    });
   }
 
   Future<File?> _download(String url) async {

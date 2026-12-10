@@ -7,19 +7,27 @@ import '../models.dart';
 import 'cover_cache.dart';
 import 'rawg.dart';
 
-/// Descarga el catálogo de una plataforma desde RAWG, página por página, al
-/// catálogo local. Se puede pausar y continuar después: el avance queda
-/// guardado por plataforma.
+/// Descarga el catálogo de RAWG por plataforma, página por página, al
+/// catálogo local. Varias plataformas se descargan una tras otra (en cola).
+/// Se puede pausar y continuar después: el avance queda guardado por
+/// plataforma.
 class CatalogDownloader extends ChangeNotifier {
   CatalogDownloader._();
   static final instance = CatalogDownloader._();
 
+  /// Cada plataforma en cola con las opciones que se eligieron para ella.
+  final _queue = <({int id, int? maxGames, bool covers})>[];
   int? _platformId;
   String? _platformName;
   int _savedThisRun = 0;
   int _target = 0;
   bool _stop = false;
+
+  /// Por qué se detuvo la última descarga (null si no hubo error).
   String? error;
+
+  /// Portadas que se bajan a la vez.
+  static const _parallelCovers = 8;
 
   bool get running => _platformId != null;
   int? get platformId => _platformId;
@@ -27,28 +35,64 @@ class CatalogDownloader extends ChangeNotifier {
   int get savedThisRun => _savedThisRun;
   int get target => _target;
 
-  /// Descarga hasta [maxGames] juegos más de [platform] (null = todos).
-  /// Con [covers] también guarda las portadas para verlas sin internet.
+  /// Plataformas que esperan su turno.
+  List<int> get queue => [for (final q in _queue) q.id];
+  bool isQueued(int id) => _queue.any((q) => q.id == id);
+
+  /// Se pidió pausar y falta que termine la consulta en curso.
+  bool get stopping => running && _stop;
+
+  /// Descarga [platforms] una tras otra: hasta [maxGames] juegos más de cada
+  /// una (null = todos). Con [covers] también guarda las portadas para
+  /// verlas sin internet. Si ya hay una descarga, las agrega a la cola.
   Future<void> start(
+    AppDatabase db,
+    List<Platform> platforms, {
+    int? maxGames,
+    bool covers = false,
+  }) async {
+    for (final p in platforms) {
+      if ((p.id != _platformId || _stop) && !isQueued(p.id)) {
+        _queue.add((id: p.id, maxGames: maxGames, covers: covers));
+      }
+    }
+    error = null;
+    notifyListeners();
+    if (running) return;
+    // Pausar vacía la cola; lo que se agregue después sí se descarga.
+    while (_queue.isNotEmpty) {
+      _stop = false;
+      final next = _queue.removeAt(0);
+      final pl = db.platforms().where((p) => p.id == next.id).firstOrNull;
+      if (pl == null) continue;
+      await _download(db, pl, maxGames: next.maxGames, covers: next.covers);
+      if (error != null) break;
+    }
+    _queue.clear();
+    notifyListeners();
+  }
+
+  Future<void> _download(
     AppDatabase db,
     Platform platform, {
     int? maxGames,
     bool covers = false,
   }) async {
     final key = db.rawgKey;
-    if (running || key == null) return;
+    if (key == null) return;
     final client = RawgClient(key);
     _platformId = platform.id;
     _platformName = platform.name;
     _savedThisRun = 0;
-    _target = maxGames ?? (platform.gamesCount ?? 0) - platform.downloaded;
-    _stop = false;
-    error = null;
+    final remaining =
+        (platform.gamesCount ?? 0) -
+        (platform.complete ? 0 : platform.downloaded);
+    _target = maxGames == null || maxGames > remaining ? remaining : maxGames;
     notifyListeners();
-    var page = platform.nextPage == null || platform.nextPage == 0
+    if (platform.complete) db.resetPlatform(platform.id);
+    var page = platform.complete || platform.nextPage == null
         ? 1
         : platform.nextPage!;
-    if (platform.complete) db.resetPlatform(platform.id);
     try {
       while (!_stop && (maxGames == null || _savedThisRun < maxGames)) {
         final res = await client.platformGames(platform.id, page);
@@ -64,10 +108,12 @@ class CatalogDownloader extends ChangeNotifier {
         );
         notifyListeners();
         if (covers) {
-          final cache = CoverCache.instance;
-          for (final g in res.games) {
-            if (_stop) break;
-            if (g.coverUrl != null) await cache?.get(g.coverUrl!);
+          final urls = [for (final g in res.games) ?g.coverUrl];
+          for (var i = 0; i < urls.length && !_stop; i += _parallelCovers) {
+            await Future.wait([
+              for (final url in urls.skip(i).take(_parallelCovers))
+                ?CoverCache.instance?.get(url),
+            ]);
           }
         }
         if (!res.hasNext) break;
@@ -87,8 +133,16 @@ class CatalogDownloader extends ChangeNotifier {
     }
   }
 
+  /// Pausa la descarga actual y vacía la cola.
   void stop() {
     _stop = true;
+    _queue.clear();
+    notifyListeners();
+  }
+
+  /// Saca una plataforma de la cola (sin tocar la que se descarga ahora).
+  void unqueue(int id) {
+    _queue.removeWhere((q) => q.id == id);
     notifyListeners();
   }
 }

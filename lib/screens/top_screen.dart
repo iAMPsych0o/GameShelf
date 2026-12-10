@@ -1,30 +1,60 @@
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
-import '../db/app_database.dart';
 import '../models.dart';
+import '../theme.dart';
+import '../widgets/game_picker.dart';
 import '../widgets/game_widgets.dart';
 import 'game_detail_screen.dart';
 
-/// Tu top de juegos, acomodado a mano.
-class TopScreen extends StatelessWidget {
+/// Tus tops, acomodados a mano: el super top (todas las plataformas) y uno
+/// por plataforma. Solo entran juegos terminados.
+class TopScreen extends StatefulWidget {
   const TopScreen({super.key});
+
+  @override
+  State<TopScreen> createState() => _TopScreenState();
+}
+
+class _TopScreenState extends State<TopScreen> {
+  /// null = super top.
+  String? _platform;
 
   Future<void> _add(BuildContext context) async {
     final db = AppScope.of(context).db;
-    final candidates = db.games().where((g) => g.topPosition == null).toList()
-      ..sort((a, b) {
-        // Primero los que ya jugaste.
-        final byPlayed = (b.played ? 1 : 0).compareTo(a.played ? 1 : 0);
-        return byPlayed != 0 ? byPlayed : a.title.compareTo(b.title);
-      });
-    final picked = await showModalBottomSheet<Game>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (d) => _Picker(games: candidates),
+    final platform = _platform;
+    // Terminados que aún no están en este top; primero los más recientes.
+    final candidates =
+        db
+            .games()
+            .where(
+              (g) =>
+                  g.status == GameStatus.done &&
+                  (platform == null
+                      ? g.topPosition == null
+                      : g.platforms.contains(platform) &&
+                            g.platformTops[platform] == null),
+            )
+            .toList()
+          ..sort((a, b) => (b.finished ?? '').compareTo(a.finished ?? ''));
+    final picked = await pickGames(
+      context,
+      games: candidates,
+      title: platform == null
+          ? 'Agregar al super top'
+          : 'Agregar al top de $platform',
+      hint: 'Buscar en tus juegos terminados',
+      emptyText:
+          'No hay más juegos terminados.\nEn el top solo van los que marcaste '
+          'como Terminado.',
+      subtitle: (g) => [
+        ?g.platformLabel,
+        if (g.finished != null) 'terminado ${formatDay(g.finished)}',
+      ].join(' · '),
     );
-    if (picked != null) db.addToTop(picked.uid);
+    for (final g in picked ?? const <Game>[]) {
+      db.addToTop(g.uid, platform: platform);
+    }
   }
 
   @override
@@ -33,41 +63,97 @@ class TopScreen extends StatelessWidget {
       floatingActionButton: FloatingActionButton.extended(
         heroTag: 'add_top',
         icon: const Icon(Icons.add),
-        label: const Text('Al top'),
+        label: const Text('Agregar'),
         onPressed: () => _add(context),
       ),
       body: DbListener(
         builder: (context) {
           final db = AppScope.of(context).db;
-          final top = db.top();
-          if (top.isEmpty) {
-            return const EmptyHint(
-              icon: Icons.leaderboard_outlined,
-              text:
-                  'Arma tu top de juegos.\nAgrega los que hayas jugado y '
-                  'arrástralos para acomodarlos.',
-            );
+          final platforms = db.topPlatforms();
+          if (_platform != null && !platforms.contains(_platform)) {
+            _platform = null;
           }
+          final platform = _platform;
+          final top = db.top(platform: platform);
           return Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 760),
-              child: ReorderableListView.builder(
-                buildDefaultDragHandles: false,
-                padding: const EdgeInsets.only(top: 8, bottom: 96),
-                itemCount: top.length,
-                onReorderItem: (from, to) {
-                  final ids = [for (final g in top) g.uid];
-                  ids.insert(to, ids.removeAt(from));
-                  db.reorderTop(ids);
-                },
-                itemBuilder: (context, i) {
-                  final g = top[i];
-                  return ReorderableDelayedDragStartListener(
-                    key: ValueKey(g.uid),
-                    index: i,
-                    child: _TopTile(game: g, place: i),
-                  );
-                },
+              child: Column(
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          avatar: const Icon(
+                            Icons.emoji_events,
+                            size: 18,
+                            color: gold,
+                          ),
+                          label: const Text('Super top'),
+                          selected: platform == null,
+                          onSelected: (_) => setState(() => _platform = null),
+                        ),
+                        for (final p in platforms)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: ChoiceChip(
+                              label: Text(p),
+                              selected: platform == p,
+                              onSelected: (_) => setState(() => _platform = p),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        platform == null
+                            ? 'Tus mejores juegos terminados de todas las '
+                                  'plataformas.'
+                            : 'Tus mejores juegos terminados de $platform.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: top.isEmpty
+                        ? EmptyHint(
+                            icon: Icons.leaderboard_outlined,
+                            text: platform == null
+                                ? 'Arma tu super top.\nAgrega tus juegos '
+                                      'terminados de cualquier plataforma y '
+                                      'arrástralos para acomodarlos.'
+                                : 'Arma tu top de $platform.\nAgrega tus '
+                                      'juegos terminados de $platform y '
+                                      'arrástralos para acomodarlos.',
+                          )
+                        : ReorderableListView.builder(
+                            buildDefaultDragHandles: false,
+                            padding: const EdgeInsets.only(top: 4, bottom: 96),
+                            itemCount: top.length,
+                            onReorderItem: (from, to) {
+                              final ids = [for (final g in top) g.uid];
+                              ids.insert(to, ids.removeAt(from));
+                              db.reorderTop(ids, platform: platform);
+                            },
+                            itemBuilder: (context, i) =>
+                                ReorderableDelayedDragStartListener(
+                                  key: ValueKey(top[i].uid),
+                                  index: i,
+                                  child: _TopTile(
+                                    game: top[i],
+                                    place: i,
+                                    platform: platform,
+                                  ),
+                                ),
+                          ),
+                  ),
+                ],
               ),
             ),
           );
@@ -78,10 +164,15 @@ class TopScreen extends StatelessWidget {
 }
 
 class _TopTile extends StatelessWidget {
-  const _TopTile({required this.game, required this.place});
+  const _TopTile({
+    required this.game,
+    required this.place,
+    required this.platform,
+  });
 
   final Game game;
   final int place;
+  final String? platform;
 
   @override
   Widget build(BuildContext context) {
@@ -105,10 +196,7 @@ class _TopTile extends StatelessWidget {
                     (big
                             ? theme.textTheme.headlineSmall
                             : theme.textTheme.titleMedium)
-                        ?.copyWith(
-                          color: medal,
-                          fontWeight: FontWeight.w800,
-                        ),
+                        ?.copyWith(color: medal, fontWeight: FontWeight.w800),
               ),
             ),
             CoverThumb(game.coverUrl, width: big ? 96 : 72),
@@ -124,7 +212,10 @@ class _TopTile extends StatelessWidget {
           ],
         ),
         subtitle: Text(
-          [?game.platform, if (game.year != null) '${game.year}'].join(' · '),
+          [
+            if (platform == null) ?game.platformLabel,
+            if (game.year != null) '${game.year}',
+          ].join(' · '),
         ),
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => GameDetailScreen(uid: game.uid)),
@@ -134,8 +225,12 @@ class _TopTile extends StatelessWidget {
           children: [
             PopupMenuButton<String>(
               onSelected: (v) {
-                if (v == 'remove') db.removeFromTop(game.uid);
-                if (v == 'first') db.addToTop(game.uid, place: 0);
+                if (v == 'remove') {
+                  db.removeFromTop(game.uid, platform: platform);
+                }
+                if (v == 'first') {
+                  db.addToTop(game.uid, place: 0, platform: platform);
+                }
               },
               itemBuilder: (_) => [
                 if (place > 0)
@@ -145,7 +240,7 @@ class _TopTile extends StatelessWidget {
                   ),
                 const PopupMenuItem(
                   value: 'remove',
-                  child: Text('Quitar del top'),
+                  child: Text('Quitar de este top'),
                 ),
               ],
             ),
@@ -158,72 +253,6 @@ class _TopTile extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// Elige un juego de tu colección para el top.
-class _Picker extends StatefulWidget {
-  const _Picker({required this.games});
-  final List<Game> games;
-
-  @override
-  State<_Picker> createState() => _PickerState();
-}
-
-class _PickerState extends State<_Picker> {
-  String _q = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final words = normalizeTitle(_q).split(' ')..removeWhere((w) => w.isEmpty);
-    final shown = widget.games
-        .where((g) => words.every(normalizeTitle(g.title).contains))
-        .toList();
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.75,
-      builder: (context, scroll) => Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: TextField(
-              autofocus: true,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Buscar en tus juegos',
-                isDense: true,
-              ),
-              onChanged: (v) => setState(() => _q = v),
-            ),
-          ),
-          Expanded(
-            child: shown.isEmpty
-                ? const EmptyHint(
-                    icon: Icons.bookmarks_outlined,
-                    text:
-                        'No hay más juegos en tu colección.\nAgrega juegos en '
-                        'Mis juegos.',
-                  )
-                : ListView.builder(
-                    controller: scroll,
-                    itemCount: shown.length,
-                    itemBuilder: (context, i) {
-                      final g = shown[i];
-                      return ListTile(
-                        leading: CoverThumb(g.coverUrl, width: 64),
-                        title: Text(g.title),
-                        subtitle: Text(
-                          [g.status.label, ?g.platform].join(' · '),
-                        ),
-                        trailing: g.perfect ? const Badge100(small: true) : null,
-                        onTap: () => Navigator.pop(context, g),
-                      );
-                    },
-                  ),
-          ),
-        ],
       ),
     );
   }

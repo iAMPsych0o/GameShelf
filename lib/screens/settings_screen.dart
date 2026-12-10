@@ -1,13 +1,18 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_scope.dart';
 import '../services/cover_cache.dart';
 import '../services/rawg.dart';
+import '../services/storage_location.dart';
 import '../theme.dart';
 import '../widgets/game_widgets.dart';
 import 'backups_screen.dart';
 import 'download_screen.dart';
+import 'library_covers_tile.dart';
+import 'storage_tile.dart';
 import 'sync_screen.dart';
 
 /// Ajustes: API key de RAWG, catálogo descargado, respaldos y sincronizar.
@@ -148,6 +153,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _open(const DownloadScreen()),
               ),
+              LibraryCoversTile(
+                contentPadding: EdgeInsets.zero,
+                onDone: _loadUsage,
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.image_not_supported_outlined),
@@ -176,6 +185,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _open(const BackupsScreen()),
               ),
+              // En Android las apps solo pueden usar su propia carpeta.
+              if (StorageLocation.instance case final storage?
+                  when !Platform.isAndroid)
+                StorageTile(storage: storage),
               const SizedBox(height: 24),
               Text(
                 'GameShelf 1.0 · Datos de juegos de RAWG.io',

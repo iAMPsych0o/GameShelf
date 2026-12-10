@@ -4,6 +4,7 @@ import '../app_scope.dart';
 import '../models.dart';
 import '../widgets/game_widgets.dart';
 import 'game_detail_screen.dart';
+import 'random_backlog.dart';
 
 /// Pendientes por jugar, en el orden en que quieres jugarlos, y lo que
 /// estás jugando ahora.
@@ -17,9 +18,12 @@ class BacklogScreen extends StatelessWidget {
         final db = AppScope.of(context).db;
         final theme = Theme.of(context);
         final all = db.games();
-        final playing = all.where((g) => g.status == GameStatus.playing).toList();
-        final backlog = all.where((g) => g.status == GameStatus.backlog).toList()
-          ..sort((a, b) => a.backlogPosition.compareTo(b.backlogPosition));
+        final playing = all
+            .where((g) => g.status == GameStatus.playing)
+            .toList();
+        final backlog =
+            all.where((g) => g.status == GameStatus.backlog).toList()
+              ..sort((a, b) => a.backlogPosition.compareTo(b.backlogPosition));
         if (playing.isEmpty && backlog.isEmpty) {
           return const EmptyHint(
             icon: Icons.hourglass_empty,
@@ -55,6 +59,8 @@ class BacklogScreen extends StatelessWidget {
                           'Pendientes (${backlog.length})',
                           hours > 0 ? '~$hours h en total' : null,
                         ),
+                      if (backlog.length > 1)
+                        RandomBacklogButtons(backlog: backlog),
                     ],
                   ),
                 ),
@@ -103,7 +109,7 @@ class _BacklogTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final db = AppScope.of(context).db;
     final details = [
-      ?game.platform,
+      ?game.platformLabel,
       if (game.hoursToBeat != null) '~${game.hoursToBeat} h',
       if (game.hoursPlayed != null) '${game.hoursPlayed} h jugadas',
     ];

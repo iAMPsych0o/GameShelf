@@ -202,7 +202,10 @@ class _CatalogDetailScreenState extends State<CatalogDetailScreen> {
                             ),
                           if (g.platforms.isNotEmpty) ...[
                             const SizedBox(height: 12),
-                            Text('Plataformas', style: theme.textTheme.titleSmall),
+                            Text(
+                              'Plataformas',
+                              style: theme.textTheme.titleSmall,
+                            ),
                             const SizedBox(height: 6),
                             Wrap(
                               spacing: 6,
@@ -234,7 +237,10 @@ class _CatalogDetailScreenState extends State<CatalogDetailScreen> {
                           ],
                           if (g.description != null) ...[
                             const SizedBox(height: 16),
-                            Text('Descripción', style: theme.textTheme.titleSmall),
+                            Text(
+                              'Descripción',
+                              style: theme.textTheme.titleSmall,
+                            ),
                             const SizedBox(height: 6),
                             Text(
                               g.description!,
@@ -293,12 +299,16 @@ class _MineCard extends StatelessWidget {
                   statusIcon(m.status),
                   color: statusColor(m.status, theme.colorScheme),
                 ),
-                title: Text(
-                  [m.status.label, ?m.platform].join(' · '),
-                ),
-                subtitle: m.topPosition == null
-                    ? null
-                    : Text('#${m.topPosition! + 1} en tu top'),
+                title: Text([m.status.label, ?m.platformLabel].join(' · ')),
+                subtitle: switch ([
+                  if (m.topPosition != null)
+                    '#${m.topPosition! + 1} en tu super top',
+                  for (final MapEntry(:key, :value) in m.platformTops.entries)
+                    '#${value + 1} en tu top de $key',
+                ]) {
+                  final List<String> l when l.isNotEmpty => Text(l.join(' · ')),
+                  _ => null,
+                },
                 trailing: m.perfect ? const Badge100() : null,
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
@@ -316,11 +326,11 @@ class _MineCard extends StatelessWidget {
                     )
                   : OutlinedButton.icon(
                       icon: const Icon(Icons.add),
-                      label: const Text('Agregar otra copia (otra plataforma)'),
+                      label: const Text('Agregar otra consola'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: theme.colorScheme.onSurface,
                       ),
-                      onPressed: () => showGameForm(context, from: game),
+                      onPressed: () => showGameForm(context, game: mine.first),
                     ),
             ),
             if (mine.isEmpty && game.playtime != null)

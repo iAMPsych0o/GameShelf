@@ -27,6 +27,22 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
+
+# Ícono de la app (se genera con: dart run flutter_launcher_icons).
+# Los PNG salen de assets/icon/*.svg (mismo estilo que ComicShelf).
+flutter_launcher_icons:
+  image_path: "assets/icon/icon_g.png"
+  android: true
+  adaptive_icon_background: "#7C4DFF"
+  adaptive_icon_foreground: "assets/icon/icon_g_foreground.png"
+  # La capa ya trae su margen (zona segura).
+  adaptive_icon_foreground_inset: 0
+  ios: false
+  windows:
+    generate: true
+    image_path: "assets/icon/icon_g.png"
+    icon_size: 256

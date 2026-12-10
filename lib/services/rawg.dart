@@ -77,11 +77,7 @@ class RawgClient {
 
   /// Busca juegos por nombre.
   Future<RawgPage> search(String query, {int page = 1}) async => _page(
-    await _get('/games', {
-      'search': query,
-      'page': '$page',
-      'page_size': '20',
-    }),
+    await _get('/games', {'search': query, 'page': '$page', 'page_size': '20'}),
   );
 
   /// Ficha completa de un juego.

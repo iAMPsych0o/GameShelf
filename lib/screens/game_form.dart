@@ -5,6 +5,7 @@ import '../app_scope.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets/game_widgets.dart';
+import '../widgets/platform_picker.dart';
 
 /// Alta o edición de un juego de tu colección. Con [from] toma los datos del
 /// catálogo; sin [from] ni [game] es un alta a mano. Devuelve el uid
@@ -16,17 +17,25 @@ Future<String?> showGameForm(
 }) async {
   final db = AppScope.of(context).db;
   final title = TextEditingController(text: game?.title ?? from?.title);
-  final platform = TextEditingController(text: game?.platform);
+  var platforms = game?.platforms ?? const <String>[];
+  var saga = db.saga(game?.sagaUid)?.name;
   final played = TextEditingController(text: game?.hoursPlayed?.toString());
   final toBeat = TextEditingController(
     text: (game?.hoursToBeat ?? from?.playtime)?.toString(),
   );
   final note = TextEditingController(text: game?.note);
   var status = game?.status ?? GameStatus.backlog;
+  var format = game?.format;
   var perfect = game?.perfect ?? false;
   var finished = game?.finished;
-  final choices = from?.platforms ?? const <String>[];
-  if (game == null && choices.length == 1) platform.text = choices.first;
+  // Las consolas en las que salió el juego; si no se sabe, las que ya usas.
+  final rawgId = game?.rawgId;
+  final released =
+      from?.platforms ??
+      (rawgId == null ? null : db.catalogGame(rawgId)?.platforms) ??
+      const <String>[];
+  final choices = released.isEmpty ? db.platformNames() : released;
+  if (game == null && released.length == 1) platforms = released;
   final manual = from == null && game?.rawgId == null;
 
   Future<void> pickDay(
@@ -63,37 +72,38 @@ Future<String?> showGameForm(
                     decoration: const InputDecoration(labelText: 'Juego'),
                   )
                 else
-                  Text(
-                    title.text,
-                    style: Theme.of(d).textTheme.titleMedium,
-                  ),
+                  Text(title.text, style: Theme.of(d).textTheme.titleMedium),
                 const SizedBox(height: 12),
-                TextField(
-                  controller: platform,
-                  decoration: const InputDecoration(
-                    labelText: '¿En qué plataforma lo tienes?',
-                    hintText: 'PC, Switch, PS5…',
-                  ),
-                  onChanged: (_) => setState(() {}),
+                const Text('¿En qué consolas lo tienes?'),
+                const SizedBox(height: 6),
+                PlatformPicker(
+                  values: platforms,
+                  suggested: choices,
+                  onChanged: (v) => setState(() => platforms = v),
                 ),
-                if (choices.length > 1)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        for (final c in choices)
-                          ChoiceChip(
-                            label: Text(c),
-                            visualDensity: VisualDensity.compact,
-                            selected: platform.text == c,
-                            onSelected: (_) =>
-                                setState(() => platform.text = c),
-                          ),
-                      ],
-                    ),
-                  ),
+                const SizedBox(height: 12),
+                const Text('Saga (opcional)'),
+                const SizedBox(height: 6),
+                SagaPicker(
+                  value: saga,
+                  onChanged: (v) => setState(() => saga = v),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final f in GameFormat.values)
+                      ChoiceChip(
+                        avatar: Icon(formatIcon(f), size: 16),
+                        label: Text(f.label),
+                        selected: format == f,
+                        // Tocar el elegido lo quita.
+                        onSelected: (on) =>
+                            setState(() => format = on ? f : null),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 16),
                 const Text('Estado'),
                 const SizedBox(height: 6),
@@ -199,6 +209,10 @@ Future<String?> showGameForm(
   );
   if (ok != true) return null;
   final today = dayKey(DateTime.now());
+  // La fecha de hoy solo va en lo que cambió ahora: un juego que ya estaba
+  // terminado sin fecha se queda sin fecha.
+  final newStatus = game?.status != status;
+  final sagaName = saga;
   return db.saveGame(
     Game(
       uid: game?.uid ?? '',
@@ -208,22 +222,30 @@ Future<String?> showGameForm(
       released: game?.released ?? from?.released,
       genres: game?.genres ?? from?.genres ?? const [],
       developer: game?.developer ?? from?.developers.firstOrNull,
-      platform: platform.text,
+      platforms: platforms,
+      sagaUid: sagaName == null ? null : db.ensureSaga(sagaName),
       status: status,
       perfect: perfect,
-      perfectDay: perfect ? (game?.perfectDay ?? today) : null,
+      perfectDay: perfect
+          ? (game?.perfectDay ?? (game?.perfect == true ? null : today))
+          : null,
       started:
           game?.started ??
-          (status == GameStatus.playing || status == GameStatus.done
+          (newStatus &&
+                  (status == GameStatus.playing || status == GameStatus.done)
               ? today
               : null),
-      finished: status == GameStatus.done ? (finished ?? today) : null,
+      finished: status == GameStatus.done
+          ? (finished ?? (newStatus ? today : null))
+          : null,
       hoursPlayed: int.tryParse(played.text),
       hoursToBeat: int.tryParse(toBeat.text),
       backlogPosition: game?.backlogPosition ?? 0,
       topPosition: game?.topPosition,
+      platformTops: game?.platformTops ?? const {},
       note: note.text,
       added: game?.added ?? today,
+      format: format,
     ),
   );
 }

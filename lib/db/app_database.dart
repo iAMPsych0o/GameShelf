@@ -31,10 +31,14 @@ String normalizeTitle(String s) {
     final i = from.indexOf(ch);
     b.write(i >= 0 ? to[i] : ch);
   }
-  return b
-      .toString()
-      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
-      .trim();
+  return b.toString().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+}
+
+/// Para saber si dos nombres son el mismo: sin mayúsculas, acentos ni signos.
+/// Si solo tiene otros caracteres (japonés, por ejemplo), tal cual.
+String nameKey(String s) {
+  final n = normalizeTitle(s);
+  return n.isEmpty ? s.trim().toLowerCase() : n;
 }
 
 /// Tabla que se sincroniza: además de sus [columns] tiene `uid`,
@@ -65,7 +69,7 @@ enum CatalogSort {
 
 /// Acceso a la base de datos SQLite local.
 ///
-/// - `games`: tu colección. Se sincroniza entre dispositivos.
+/// - `games` y `sagas`: tu colección. Se sincronizan entre dispositivos.
 /// - `catalog` y `platforms`: información descargada de RAWG. Es local de
 ///   cada dispositivo (se puede volver a descargar) y no se sincroniza.
 class AppDatabase {
@@ -76,10 +80,11 @@ class AppDatabase {
   /// Carpeta del archivo de la base (null si está en memoria).
   final String? directory;
 
-  static const _schemaVersion = 1;
+  static const _schemaVersion = 3;
 
   /// Orden en que se aplican al sincronizar.
   static const syncTables = [
+    SyncTable('sagas', ['name']),
     SyncTable('games', [
       'rawg_id',
       'title',
@@ -99,6 +104,10 @@ class AppDatabase {
       'top_position',
       'note',
       'added',
+      'format',
+      'platform_top_position',
+      'more_platforms',
+      'saga',
     ]),
   ];
 
@@ -123,6 +132,7 @@ class AppDatabase {
 
   void _migrate() {
     final version = _db.select('PRAGMA user_version').first.columnAt(0) as int;
+    if (version > 0 && version < _schemaVersion) _backupBefore(version);
     if (version < 1) {
       _db.execute('''
         CREATE TABLE IF NOT EXISTS settings (
@@ -186,7 +196,51 @@ class AppDatabase {
         );
       ''');
     }
-    _db.execute('PRAGMA user_version = $_schemaVersion');
+    if (version < 2) {
+      // Digital, físico o emulado.
+      _addColumn('games', 'format', 'TEXT');
+      // Lugar en el top de su plataforma (además del super top).
+      _addColumn('games', 'platform_top_position', 'INTEGER');
+    }
+    if (version < 3) {
+      // Las demás plataformas del juego, con su lugar en el top de cada una.
+      _addColumn('games', 'more_platforms', 'TEXT');
+      _addColumn('games', 'saga', 'TEXT');
+      _db.execute('''
+        CREATE TABLE IF NOT EXISTS sagas (
+          uid TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+    }
+    if (version < _schemaVersion) {
+      _db.execute('PRAGMA user_version = $_schemaVersion');
+    }
+  }
+
+  /// Copia de la base tal como estaba antes de actualizarla, por si acaso.
+  void _backupBefore(int version) {
+    final dir = directory;
+    if (dir == null) return;
+    final path = p.join(
+      dir,
+      'respaldos_automaticos',
+      'antes_de_actualizar_v$version.db',
+    );
+    if (io.File(path).existsSync()) return;
+    io.Directory(p.dirname(path)).createSync(recursive: true);
+    _db.execute('VACUUM INTO ?', [path]);
+  }
+
+  /// Solo si falta: las primeras versiones de la app bajaban el número de
+  /// versión al abrir una base más nueva, y entonces la columna ya existe.
+  void _addColumn(String table, String name, String type) {
+    final exists = _db
+        .select('PRAGMA table_info($table)')
+        .any((r) => r['name'] == name);
+    if (!exists) _db.execute('ALTER TABLE $table ADD COLUMN $name $type');
   }
 
   void close() => _db.close();
@@ -324,6 +378,7 @@ class AppDatabase {
     String? platform,
     String? genre,
     int? year,
+    bool? owned,
     CatalogSort sort = CatalogSort.popular,
     int limit = 60,
     int offset = 0,
@@ -346,6 +401,12 @@ class AppDatabase {
     if (year != null) {
       where.add('released LIKE ?');
       args.add('$year-%');
+    }
+    if (owned != null) {
+      where.add(
+        'rawg_id ${owned ? '' : 'NOT '}IN (SELECT rawg_id FROM games '
+        'WHERE deleted = 0 AND rawg_id IS NOT NULL)',
+      );
     }
     final order = switch (sort) {
       CatalogSort.popular =>
@@ -446,11 +507,8 @@ class AppDatabase {
       ))
         r['name'] as String,
     ];
-    for (final r in _db.select(
-      'SELECT DISTINCT platform FROM games '
-      'WHERE deleted = 0 AND platform IS NOT NULL ORDER BY platform',
-    )) {
-      final n = r['platform'] as String;
+    final mine = {for (final g in games()) ...g.platforms}.toList()..sort();
+    for (final n in mine) {
       if (!names.contains(n)) names.add(n);
     }
     return names;
@@ -503,16 +561,29 @@ class AppDatabase {
   /// Alta o edición. Con `uid` vacío crea uno nuevo (al final de los
   /// pendientes). Devuelve el uid.
   String saveGame(Game g) {
-    final isNew = g.uid.isEmpty || game(g.uid) == null;
+    final old = g.uid.isEmpty ? null : game(g.uid);
+    final isNew = old == null;
     final id = g.uid.isEmpty ? newUid() : g.uid;
     String? blank(String? s) => s == null || s.trim().isEmpty ? null : s.trim();
+    final platforms = {for (final p in g.platforms) ?blank(p)}.toList();
+    // En los tops solo van juegos terminados; si deja una plataforma, sale
+    // del top de esa.
+    final done = g.status == GameStatus.done;
+    final topPos = done ? g.topPosition : null;
+    final tops = {
+      if (done && old != null)
+        for (final p in platforms)
+          if (old.platforms.contains(p)) p: ?g.platformTops[p],
+    };
     _db.execute(
       '''
       INSERT INTO games (uid, rawg_id, title, cover_url, released, genres,
         developer, platform, status, perfect, perfect_day, started, finished,
         hours_played, hours_to_beat, backlog_position, top_position, note,
-        added, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        added, format, platform_top_position, more_platforms, saga,
+        updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, 0)
       ON CONFLICT(uid) DO UPDATE SET rawg_id = excluded.rawg_id,
         title = excluded.title, cover_url = excluded.cover_url,
         released = excluded.released, genres = excluded.genres,
@@ -523,6 +594,9 @@ class AppDatabase {
         hours_to_beat = excluded.hours_to_beat,
         backlog_position = excluded.backlog_position,
         top_position = excluded.top_position, note = excluded.note,
+        format = excluded.format,
+        platform_top_position = excluded.platform_top_position,
+        more_platforms = excluded.more_platforms, saga = excluded.saga,
         updated_at = excluded.updated_at, deleted = 0
       ''',
       [
@@ -533,23 +607,123 @@ class AppDatabase {
         g.released,
         encodeList(g.genres),
         blank(g.developer),
-        blank(g.platform),
+        platforms.firstOrNull,
         g.status.name,
         g.perfect ? 1 : 0,
-        g.perfect ? (g.perfectDay ?? dayKey(DateTime.now())) : null,
+        g.perfect ? g.perfectDay : null,
         g.started,
         g.finished,
         g.hoursPlayed,
         g.hoursToBeat,
         isNew ? _next('backlog_position') : g.backlogPosition,
-        g.topPosition,
+        topPos,
         blank(g.note),
         isNew ? dayKey(DateTime.now()) : g.added,
+        g.format?.name,
+        tops[platforms.firstOrNull],
+        Game.encodeMore(platforms, tops),
+        g.sagaUid,
         _stamp('games', id),
       ],
     );
+    // Si salió de un top, recorre los demás lugares.
+    if (old?.topPosition != null && topPos == null) _renumberTop(null);
+    for (final p in old?.platformTops.keys ?? const <String>[]) {
+      if (!tops.containsKey(p)) _renumberTop(p);
+    }
     _changed();
     return id;
+  }
+
+  /// Agrega varios juegos del catálogo a tu colección de una vez, todos con
+  /// el mismo estado y formato. Se salta los que ya tienes. La plataforma de
+  /// cada uno sale de [bulkPlatforms]. A los terminados no les pone fecha: al
+  /// agregar en grupo no se sabe cuándo fue. Devuelve los uids creados.
+  List<String> addFromCatalog(
+    Iterable<CatalogGame> games, {
+    List<String> platforms = const [],
+    GameStatus status = GameStatus.backlog,
+    GameFormat? format,
+  }) {
+    final owned = ownedRawgIds();
+    final added = <String>[];
+    _transaction(() {
+      for (final g in games) {
+        if (!owned.add(g.rawgId)) continue;
+        added.add(
+          saveGame(
+            Game(
+              uid: '',
+              title: g.title,
+              rawgId: g.rawgId,
+              coverUrl: g.coverUrl,
+              released: g.released,
+              genres: g.genres,
+              developer: g.developers.firstOrNull,
+              platforms: bulkPlatforms(g, platforms),
+              status: status,
+              format: format,
+              hoursToBeat: g.playtime,
+              added: dayKey(DateTime.now()),
+            ),
+          ),
+        );
+      }
+    });
+    return added;
+  }
+
+  /// Plataformas con las que entra [g] al agregar en grupo: las elegidas en
+  /// las que salió; si en ninguna, la única que tenga; si no, ninguna.
+  static List<String> bulkPlatforms(CatalogGame g, List<String> chosen) {
+    final both = [
+      for (final p in chosen)
+        if (g.platforms.contains(p)) p,
+    ];
+    return both.isEmpty && g.platforms.length == 1 ? g.platforms : both;
+  }
+
+  /// Quita varios juegos de tu colección de una vez.
+  void deleteGames(List<String> uids) =>
+      _transaction(() => uids.forEach(deleteGame));
+
+  /// Cambia varios juegos a la vez; lo que venga null (o [platforms] vacía)
+  /// se queda como está en cada uno. Las [platforms] se agregan a las que
+  /// tenga, o las reemplazan con [replacePlatforms]. [sagaUid] vacío lo saca
+  /// de su saga. Marcar el 100% también los termina. No inventa fechas de
+  /// inicio, fin ni 100%: en grupo no se sabe cuándo fue.
+  void updateGames(
+    List<String> uids, {
+    GameStatus? status,
+    bool? perfect,
+    List<String> platforms = const [],
+    bool replacePlatforms = false,
+    GameFormat? format,
+    String? sagaUid,
+  }) {
+    _transaction(() {
+      for (final uid in uids) {
+        // Se lee aquí porque los cambios anteriores recorren los tops.
+        final g = game(uid);
+        if (g == null) continue;
+        final next = perfect == true ? GameStatus.done : status ?? g.status;
+        final done = next == GameStatus.done;
+        saveGame(
+          _copy(
+            g,
+            status: next,
+            perfect: done && (perfect ?? g.perfect),
+            finished: done ? g.finished : null,
+            keepFinished: true,
+            platforms: platforms.isEmpty
+                ? null
+                : [if (!replacePlatforms) ...g.platforms, ...platforms],
+            format: format,
+            sagaUid: sagaUid,
+          ),
+        );
+      }
+    });
   }
 
   /// Cambia el estado y anota las fechas de inicio o fin si faltan.
@@ -591,8 +765,9 @@ class AppDatabase {
     String? started,
     String? finished,
     bool keepFinished = false,
-    int? topPosition,
-    bool clearTop = false,
+    List<String>? platforms,
+    GameFormat? format,
+    String? sagaUid,
   }) => Game(
     uid: g.uid,
     title: g.title,
@@ -601,7 +776,7 @@ class AppDatabase {
     released: g.released,
     genres: g.genres,
     developer: g.developer,
-    platform: g.platform,
+    platforms: platforms ?? g.platforms,
     status: status ?? g.status,
     perfect: perfect ?? g.perfect,
     perfectDay: perfect == false ? null : (perfectDay ?? g.perfectDay),
@@ -610,9 +785,16 @@ class AppDatabase {
     hoursPlayed: g.hoursPlayed,
     hoursToBeat: g.hoursToBeat,
     backlogPosition: g.backlogPosition,
-    topPosition: clearTop ? null : (topPosition ?? g.topPosition),
+    topPosition: g.topPosition,
+    platformTops: g.platformTops,
     note: g.note,
     added: g.added,
+    format: format ?? g.format,
+    sagaUid: sagaUid == null
+        ? g.sagaUid
+        : sagaUid.isEmpty
+        ? null
+        : sagaUid,
   );
 
   void _setPositions(String column, List<String> uids) {
@@ -633,48 +815,181 @@ class AppDatabase {
 
   // -------------------------------------------------------------------- top
 
-  /// Tu top, del primer lugar al último.
-  List<Game> top() => [
-    for (final r in _db.select(
-      'SELECT * FROM games WHERE deleted = 0 AND top_position IS NOT NULL '
-      'ORDER BY top_position, title',
-    ))
-      Game.fromRow(r),
-  ];
+  // Hay dos clases de top, cada uno acomodado a mano:
+  // - el super top (`platform` null): juegos de todas las plataformas, en
+  //   `top_position`;
+  // - el top de cada plataforma, en `platform_top_position` (la primera del
+  //   juego) o `more_platforms` (las demás).
+  // En los dos solo entran juegos terminados.
 
-  /// Agrega al top en el lugar [place] (0 = primero; null = al final).
-  void addToTop(String uid, {int? place}) {
+  /// El super top ([platform] null) o el top de [platform], del primer lugar
+  /// al último.
+  List<Game> top({String? platform}) {
+    int? place(Game g) =>
+        platform == null ? g.topPosition : g.platformTops[platform];
+    return games().where((g) => place(g) != null).toList()..sort((a, b) {
+      final c = place(a)!.compareTo(place(b)!);
+      return c != 0 ? c : a.title.compareTo(b.title);
+    });
+  }
+
+  /// Plataformas con juegos terminados (las que pueden tener su top): primero
+  /// las que ya lo tienen, luego las de más juegos.
+  List<String> topPlatforms() {
+    final counts = <String, int>{};
+    final started = <String>{};
+    for (final g in games().where((g) => g.status == GameStatus.done)) {
+      for (final p in g.platforms) {
+        counts[p] = (counts[p] ?? 0) + 1;
+      }
+      started.addAll(g.platformTops.keys);
+    }
+    return counts.keys.toList()..sort((a, b) {
+      if (started.contains(a) != started.contains(b)) {
+        return started.contains(a) ? -1 : 1;
+      }
+      final c = counts[b]!.compareTo(counts[a]!);
+      return c != 0 ? c : a.compareTo(b);
+    });
+  }
+
+  void _renumberTop(String? platform) => reorderTop([
+    for (final g in top(platform: platform)) g.uid,
+  ], platform: platform);
+
+  void _saveTops(Game g, Map<String, int> tops) => _db.execute(
+    'UPDATE games SET platform_top_position = ?, more_platforms = ?, '
+    'updated_at = ? WHERE uid = ?',
+    [
+      tops[g.platforms.firstOrNull],
+      Game.encodeMore(g.platforms, tops),
+      _stamp('games', g.uid),
+      g.uid,
+    ],
+  );
+
+  /// Agrega [uid] al super top ([platform] null) o al top de [platform], en el
+  /// lugar [place] (0 = primero; null = al final). Solo entran juegos
+  /// terminados (y que tengas en esa plataforma): devuelve false si no se pudo.
+  bool addToTop(String uid, {int? place, String? platform}) {
+    final g = game(uid);
+    if (g == null || g.status != GameStatus.done) return false;
+    if (platform != null && !g.platforms.contains(platform)) return false;
     final ids = [
-      for (final g in top())
-        if (g.uid != uid) g.uid,
+      for (final t in top(platform: platform))
+        if (t.uid != uid) t.uid,
     ];
     ids.insert((place ?? ids.length).clamp(0, ids.length), uid);
-    _setPositions('top_position', ids);
+    reorderTop(ids, platform: platform);
+    return true;
   }
 
-  void removeFromTop(String uid) {
+  void removeFromTop(String uid, {String? platform}) {
+    final g = game(uid);
+    if (g == null) return;
+    if (platform == null) {
+      _db.execute(
+        'UPDATE games SET top_position = NULL, updated_at = ? WHERE uid = ?',
+        [_stamp('games', uid), uid],
+      );
+    } else {
+      _saveTops(g, {...g.platformTops}..remove(platform));
+    }
+    _renumberTop(platform);
+  }
+
+  /// Reordena el super top ([platform] null) o el de [platform] con los uids
+  /// en el orden nuevo.
+  void reorderTop(List<String> uids, {String? platform}) {
+    if (platform == null) return _setPositions('top_position', uids);
+    _transaction(() {
+      for (var i = 0; i < uids.length; i++) {
+        final g = game(uids[i]);
+        if (g == null || g.platformTops[platform] == i) continue;
+        _saveTops(g, {...g.platformTops, platform: i});
+      }
+    });
+    _changed();
+  }
+
+  // ------------------------------------------------------------------ sagas
+
+  /// Tus sagas por nombre (también las que aún no tienen juegos).
+  List<Saga> sagas() => [
+    for (final r in _db.select('SELECT uid, name FROM sagas WHERE deleted = 0'))
+      Saga(uid: r['uid'] as String, name: r['name'] as String),
+  ]..sort((a, b) => nameKey(a.name).compareTo(nameKey(b.name)));
+
+  Saga? saga(String? uid) =>
+      uid == null ? null : sagas().where((s) => s.uid == uid).firstOrNull;
+
+  /// El uid de la saga [name]; si no existe, la crea.
+  String ensureSaga(String name) {
+    final key = nameKey(name);
+    final found = sagas().where((s) => nameKey(s.name) == key).firstOrNull;
+    if (found != null) return found.uid;
+    final uid = newUid();
     _db.execute(
-      'UPDATE games SET top_position = NULL, updated_at = ? WHERE uid = ?',
-      [_stamp('games', uid), uid],
+      'INSERT INTO sagas (uid, name, updated_at, deleted) VALUES (?, ?, ?, 0)',
+      [uid, name.trim(), _stamp('sagas', uid)],
     );
-    _setPositions('top_position', [
-      for (final g in top()) g.uid,
-    ]);
+    _changed();
+    return uid;
   }
 
-  /// Reordena el top con los uids en el orden nuevo.
-  void reorderTop(List<String> uids) => _setPositions('top_position', uids);
+  /// Cambia el nombre. Si ya hay otra saga con ese nombre, junta las dos.
+  /// Devuelve el uid con el que se queda.
+  String renameSaga(String uid, String name) {
+    final other = sagas()
+        .where((s) => s.uid != uid && nameKey(s.name) == nameKey(name))
+        .firstOrNull;
+    if (other != null) {
+      _transaction(() {
+        updateGames([
+          for (final g in games())
+            if (g.sagaUid == uid) g.uid,
+        ], sagaUid: other.uid);
+        deleteSaga(uid);
+      });
+      return other.uid;
+    }
+    _db.execute('UPDATE sagas SET name = ?, updated_at = ? WHERE uid = ?', [
+      name.trim(),
+      _stamp('sagas', uid),
+      uid,
+    ]);
+    _changed();
+    return uid;
+  }
+
+  /// Borra la saga; sus juegos se quedan en la colección, sin saga.
+  void deleteSaga(String uid) {
+    _transaction(() {
+      updateGames([
+        for (final g in games())
+          if (g.sagaUid == uid) g.uid,
+      ], sagaUid: '');
+      _db.execute(
+        'UPDATE sagas SET deleted = 1, updated_at = ? WHERE uid = ?',
+        [_stamp('sagas', uid), uid],
+      );
+    });
+    _changed();
+  }
+
+  // ----------------------------------------------------------------- borrar
 
   void deleteGame(String uid) {
-    final wasTop = game(uid)?.topPosition != null;
+    final g = game(uid);
+    if (g == null) return;
+    _saveTops(g, const {});
     _db.execute(
       'UPDATE games SET deleted = 1, top_position = NULL, updated_at = ? '
       'WHERE uid = ?',
       [_stamp('games', uid), uid],
     );
-    if (wasTop) {
-      _setPositions('top_position', [for (final g in top()) g.uid]);
-    }
+    if (g.topPosition != null) _renumberTop(null);
+    g.platformTops.keys.forEach(_renumberTop);
     _changed();
   }
 
@@ -740,6 +1055,21 @@ class AppDatabase {
     final f = io.File(path);
     if (f.existsSync()) f.deleteSync();
     _db.execute('VACUUM INTO ?', [path]);
+  }
+
+  /// Si esta base está sana y tiene lo mismo que [other]: sirve para
+  /// comprobar una copia antes de borrar el original.
+  bool matches(AppDatabase other) {
+    if (_db.select('PRAGMA integrity_check').first.columnAt(0) != 'ok') {
+      return false;
+    }
+    return ['settings', 'sagas', 'games', 'catalog', 'platforms'].every((
+      table,
+    ) {
+      int count(Database db) =>
+          db.select('SELECT count(*) FROM $table').first.columnAt(0) as int;
+      return count(_db) == count(other._db);
+    });
   }
 
   /// Reemplaza todo el contenido por el de la copia en [path], sin cerrar la

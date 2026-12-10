@@ -23,9 +23,8 @@ class BackupsScreen extends StatefulWidget {
 class _BackupsScreenState extends State<BackupsScreen> {
   bool _busy = false;
 
-  void _snack(String text) => ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(text)));
+  void _snack(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _run(Future<void> Function() action) async {
     setState(() => _busy = true);
@@ -156,9 +155,12 @@ class _BackupsScreenState extends State<BackupsScreen> {
                               label: const Text('Restaurar desde archivo…'),
                               onPressed: () async {
                                 final picked = await FilePicker.pickFiles(
-                                  dialogTitle: 'Elige una copia de GameShelf (.db)',
+                                  dialogTitle:
+                                      'Elige una copia de GameShelf (.db)',
                                 );
-                                final path = picked.isEmpty ? null : picked.first.path;
+                                final path = picked.isEmpty
+                                    ? null
+                                    : picked.first.path;
                                 if (path == null) return;
                                 await _restore(path, 'archivo elegido');
                               },
@@ -191,8 +193,7 @@ class _BackupsScreenState extends State<BackupsScreen> {
                       '${_size(b.bytes)}',
                     ),
                     trailing: TextButton(
-                      onPressed: () =>
-                          _restore(b.path, fmt.format(b.date)),
+                      onPressed: () => _restore(b.path, fmt.format(b.date)),
                       child: const Text('Restaurar'),
                     ),
                   ),
